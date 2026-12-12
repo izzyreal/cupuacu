@@ -1,0 +1,6 @@
+- name: Build and release
+  pipelines:
+    - build
+    - codesign-macos
+    - package-macos
+    - release

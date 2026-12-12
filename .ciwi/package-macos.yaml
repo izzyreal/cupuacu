@@ -1,0 +1,81 @@
+- id: package-macos
+  trigger: manual
+  depends_on:
+    - codesign-macos
+  vcs_source:
+    repo: https://github.com/izzyreal/cupuacu.git
+  jobs:
+    - id: macos-dmg
+      artifact_sources:
+        - pipeline: codesign-macos
+          job: macos-codesign
+      runs_on:
+        executor: script
+        shell: posix
+        os: darwin
+        arch: arm64
+      requires:
+        tools:
+          dmgbuild: "*"
+          notarytool: "*"
+          stapler: "*"
+      timeout_seconds: 2400
+      artifacts:
+        - dist/Cupuacu-macos-v*.dmg
+      steps:
+        - name: Check Apple notarization credentials
+          run: test -n "$NOTARYTOOL_PASSWORD" && test -n "$APPLE_TEAM_ID" && test -n "$APPLE_ID"
+          vault:
+            connection: home-vault
+            secrets:
+              - name: notarytool-password
+                mount: kv
+                path: notarytool
+                key: password
+              - name: apple-team-id
+                mount: kv
+                path: apple-id
+                key: team-id
+              - name: apple-id
+                mount: kv
+                path: apple-id
+                key: email
+          env:
+            NOTARYTOOL_PASSWORD: "{{ secret.notarytool-password }}"
+            APPLE_TEAM_ID: "{{ secret.apple-team-id }}"
+            APPLE_ID: "{{ secret.apple-id }}"
+        - name: Verify signed app artifacts
+          run: test -d dist/codesigned-macos/Cupuacu.app && test -f dist/version-macos-universal.txt
+        - name: Prepare staging directories
+          run: rm -rf binaries && mkdir -p binaries
+        - name: Stage signed app bundle
+          run: cp -R dist/codesigned-macos/Cupuacu.app binaries/Cupuacu.app
+        - name: Ensure app executable permissions
+          run: test -f binaries/Cupuacu.app/Contents/MacOS/Cupuacu && chmod +x binaries/Cupuacu.app/Contents/MacOS/Cupuacu
+        - name: Build macOS disk image
+          run: VERSION="$(cat dist/version-macos-universal.txt | tr -d '\r\n')" && test -n "$VERSION" && sh packaging/build-macos-dmg.sh binaries/Cupuacu.app "$VERSION" "dist/Cupuacu-macos-v${VERSION}.dmg"
+        - name: Notarize macOS disk image
+          run: VERSION="$(cat dist/version-macos-universal.txt | tr -d '\r\n')" && RESULT_JSON="$PWD/dist/notary-result-macos.json" && xcrun notarytool submit "$PWD/dist/Cupuacu-macos-v${VERSION}.dmg" --apple-id "$APPLE_ID" --password "$NOTARYTOOL_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json > "$RESULT_JSON" && STATUS="$(/usr/bin/plutil -extract status raw -o - "$RESULT_JSON")" && SUBMISSION_ID="$(/usr/bin/plutil -extract id raw -o - "$RESULT_JSON")" && if [ "$STATUS" != "Accepted" ]; then echo "notarytool status=${STATUS} submission_id=${SUBMISSION_ID}"; xcrun notarytool log "$SUBMISSION_ID" --apple-id "$APPLE_ID" --password "$NOTARYTOOL_PASSWORD" --team-id "$APPLE_TEAM_ID"; exit 1; fi
+          vault:
+            connection: home-vault
+            secrets:
+              - name: notarytool-password
+                mount: kv
+                path: notarytool
+                key: password
+              - name: apple-team-id
+                mount: kv
+                path: apple-id
+                key: team-id
+              - name: apple-id
+                mount: kv
+                path: apple-id
+                key: email
+          env:
+            NOTARYTOOL_PASSWORD: "{{ secret.notarytool-password }}"
+            APPLE_TEAM_ID: "{{ secret.apple-team-id }}"
+            APPLE_ID: "{{ secret.apple-id }}"
+          skip_dry_run: true
+        - name: Staple macOS disk image
+          run: VERSION="$(cat dist/version-macos-universal.txt | tr -d '\r\n')" && xcrun stapler staple "$PWD/dist/Cupuacu-macos-v${VERSION}.dmg"
+          skip_dry_run: true
